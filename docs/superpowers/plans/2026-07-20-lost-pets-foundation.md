@@ -1,33 +1,32 @@
-# Lost Pets Platform — Foundation Implementation Plan (v2, project conventions)
+# Lost Pets Platform — Foundation Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-> **v2 note:** this plan replaces the earlier draft. It follows this project's recorded architectural
-> conventions (`.claude/skills/{class-naming,controller,dependency-injection,dto,enum,
-> exception-handler,gateway,logging,repository,service,swagger,testing,usecase}`), reconciled with
-> two facts specific to this repo that those skills didn't originally account for: (1) the API app
-> is `apps/server` (Better-T-Stack scaffold), not `apps/api` as the skills' examples show — same
-> conventions, this repo's actual folder; (2) authentication is via an already-integrated external
-> auth provider (Clerk) for the session itself, not the skills' own register/login/logout — the
-> `identity` module here manages the **local profile** (CPF hash, username, role) layered on top of
-> that external session, it doesn't reimplement login. Both were confirmed with the user before
-> writing this plan. The `logging` skill was also revised (see its file) to stop deferring `AuditLog`,
-> since the approved product spec requires it starting now.
+> **Repo-specific notes (confirmed with the user before writing this plan):** the project's convention
+> skills (`.claude/skills/{class-naming,controller,dependency-injection,dto,enum,exception-handler,
+> gateway,logging,repository,service,swagger,testing,usecase}`) illustrate every example under
+> `apps/api/src/...`, but this repo's actual API app is `apps/server` (Better-T-Stack/Turborepo
+> scaffold) — same conventions, real folder. Session authentication is already handled by Clerk
+> (`@clerk/fastify`, registered in `apps/server/src/index.ts`); the `identity` module built here owns
+> the **local profile** layered on top of that session (CPF hash, username, role, status), it does not
+> reimplement login/register/logout.
 
-**Goal:** Stand up the foundation layer of the lost-pets platform — local identity profiles with
-hashed CPF, role-based access (`USER`/`MODERATOR`/`ADMIN`), an append-only audit log, and the auth
-guards every future feature (posts, messaging, moderation) will build on — implemented with this
-project's layered convention (`route → usecase → service → repository`).
+**Goal:** Stand up the foundation layer of the Lost Pets platform — local identity profiles with
+hashed CPF, role-based access (`USER`/`MODERATOR`/`ADMIN`), an append-only audit log, the auth guards
+every future module (posts, messaging, moderation) will build on, and a way to provision the first
+admin outside the normal app flow — implemented with this project's layered convention (`route →
+usecase → service → repository`).
 
 **Architecture:** `apps/server/src/modules/identity/` owns the identity domain (schema, DTO,
-repository, service, usecases, routes). `apps/server/src/infra/` holds cross-cutting concerns shared
-by every future module: `errors/` + `exception-handler.ts` (global error mapping), `auth.ts` (session
-and role guards, wrapping the external auth provider), `db/prisma.ts` (the Prisma singleton, exposed
-through Fastify DI), `audit/` (the append-only `AuditLog` repository/service), `crypto/` (CPF
-hashing), `logging.ts` (request log config). `apps/server/src/shared/enums/` holds `Role`, since more
-than one future module (identity, moderation) will check it. All services/repositories are
-instantiated once in `app.ts` and injected via `app.decorate`, never `new`'d by a usecase or route.
-Every automated test mocks its direct collaborator (repository mocks `PrismaClient`, service mocks
+repository, service, usecases, routes). `apps/server/src/infra/` holds cross-cutting concerns shared by
+every future module: `errors/` + `exception-handler.ts` (global error mapping), `auth.ts` (session and
+role guards wrapping Clerk), `db/prisma.ts` (the Prisma singleton exposed through Fastify DI),
+`audit/` (the append-only `AuditLog` repository/service), `crypto/` (CPF hashing), `logging.ts`
+(request log config). `apps/server/src/shared/enums/` holds `Role`, since more than one future module
+(identity, moderation) will check it. Every service/repository is instantiated once in `app.ts` and
+injected via `app.decorate`, never `new`'d by a usecase or route. `apps/server/scripts/seed-admin.ts`
+provisions the first admin identity directly through the repository, outside any HTTP route. Every
+automated test mocks its direct collaborator only (repository mocks `PrismaClient`, service mocks
 repository, usecase/route tests mock the service) — nothing in the automated suite touches a real
 Postgres; real integration is validated manually against the Docker/QA environment.
 
@@ -37,22 +36,23 @@ session provider), Vitest + `vitest-mock-extended` (new — no test runner exist
 
 ## Global Constraints
 
-- Layering is `route → usecase → service → repository`: routes never call a service/repository
+- Layering is `route → usecase → service → repository`: a route never calls a service/repository
   directly; a service never calls another module's service; only the usecase orchestrates more than
   one collaborator (a module's own service plus a cross-cutting infra service, e.g. `AuditLogService`).
 - Every DTO is `z.infer<typeof someSchema>` — never a hand-written `interface`/`type` duplicating a
   shape, even for internal (non-HTTP) shapes like a repository's create input.
-- Finite-value fields are enums. When the value is a Prisma column, the enum is declared once in
-  `schema.prisma` (values in full words, e.g. `ACTIVE`, not codes) and reused everywhere via
+- Finite-value fields are enums, values written in full words (`ACTIVE`, not codes). When the value is
+  a Prisma column, the enum is declared once in `schema.prisma` and reused everywhere via
   `z.nativeEnum(...)`, imported from a single per-enum wrapper file — never redeclared.
-- Every route declares a `response` schema — no exceptions, even for simple routes — since that's
-  what strips sensitive fields (e.g. `cpfHash`) from the JSON response automatically.
+- Every route declares a `response` schema — no exceptions, even for simple routes — since that's what
+  strips a sensitive field (e.g. `cpfHash`) from the JSON response automatically.
 - Services and repositories are instantiated exactly once, in `app.ts`, and decorated on the root
   Fastify instance before any route plugin is registered. No layer ever calls `new XService()` /
   `new XRepository()` itself.
 - `AuditLog` is append-only infra (`infra/audit/`), written by usecases (not services) for every
   sensitive action — never updated, never deleted by application code.
-- CPF is never stored in plain text — only an HMAC-SHA256 hash, keyed by a server-only secret.
+- CPF is never stored in plain text — only an HMAC-SHA256 hash, keyed by a server-only secret
+  (`CPF_HASH_SECRET`).
 - Uniqueness of `email`, `username`, and `cpfHash` is enforced at the database level (`@unique` in
   Prisma); the repository translates the resulting `P2002` violation into a `ConflictError`, never
   leaking a raw Prisma error.
@@ -68,14 +68,17 @@ session provider), Vitest + `vitest-mock-extended` (new — no test runner exist
 - Create: `apps/server/vitest.config.ts`
 - Create: `apps/server/vitest.setup.ts`
 - Create: `apps/server/test/test-env.ts`
-- Modify: `apps/server/package.json` (add `vitest` + `vitest-mock-extended` devDependencies, `test`/`test:watch` scripts)
+- Modify: `apps/server/package.json` (add `vitest`, `vitest-mock-extended`, `fastify-type-provider-zod`
+  dependencies, `test`/`test:watch` scripts)
 - Modify: `packages/env/src/server.ts` (add `CPF_HASH_SECRET`, export `Env` type)
 - Modify: `apps/server/.env` (add blank `CPF_HASH_SECRET=` line for local dev)
 - Modify: `package.json` (root — add `"test": "turbo run test"`)
 - Modify: `turbo.json` (add `test` task)
 
 **Interfaces:**
-- Produces: `testEnv: Env` (a fully-populated fake env object) — used by every usecase/route test from Task 13 onward.
+- Produces: `testEnv: Env` (a fully-populated fake env object) — used by every usecase/route test from
+  Task 12 onward. `fastify-type-provider-zod`'s `validatorCompiler`/`hasZodFastifySchemaValidationErrors`
+  become available starting Task 2.
 
 - [ ] **Step 1: Add the env var and export the `Env` type**
 
@@ -97,13 +100,19 @@ Edit `apps/server/.env`, add a new line:
 CPF_HASH_SECRET=
 ```
 
-- [ ] **Step 2: Add Vitest, vitest-mock-extended, and scripts**
+- [ ] **Step 2: Add Vitest, vitest-mock-extended, and fastify-type-provider-zod**
 
 Edit `apps/server/package.json`, add to `devDependencies`:
 
 ```json
 "vitest": "^3.2.4",
 "vitest-mock-extended": "^3.1.0"
+```
+
+Add to `dependencies`:
+
+```json
+"fastify-type-provider-zod": "^7.0.0"
 ```
 
 Add to `scripts`:
@@ -197,9 +206,9 @@ git commit -m "test: add vitest tooling and shared test env fixture"
 - Test: `apps/server/test/infra/exception-handler.test.ts`
 
 **Interfaces:**
-- Produces: `AppError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`
-  (from `infra/errors`) — used by Tasks 8, 9, 10, 11. `formatErrorResponse` (Fastify error handler) —
-  used by Task 12 (`app.ts`).
+- Produces: `AppError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError` (from
+  `infra/errors`) — used by Tasks 8, 9, 10, 11. `formatErrorResponse` (Fastify error handler) — used by
+  Task 12 (`app.ts`).
 
 - [ ] **Step 1: Write the failing test**
 
@@ -207,6 +216,7 @@ Create `apps/server/test/infra/exception-handler.test.ts`:
 
 ```ts
 import Fastify from "fastify";
+import { validatorCompiler } from "fastify-type-provider-zod";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -216,6 +226,7 @@ import { formatErrorResponse } from "../../src/infra/exception-handler";
 function buildTestApp() {
   const app = Fastify();
   app.setErrorHandler(formatErrorResponse);
+  app.setValidatorCompiler(validatorCompiler);
 
   app.get("/boom/conflict", async () => {
     throw new ConflictError("email já cadastrado");
@@ -223,9 +234,7 @@ function buildTestApp() {
   app.get("/boom/not-found", async () => {
     throw new NotFoundError("identidade não encontrada");
   });
-  app.get("/boom/zod", async () => {
-    z.object({ name: z.string() }).parse({});
-  });
+  app.post("/boom/validation", { schema: { body: z.object({ name: z.string() }) } }, async () => "ok");
   app.get("/boom/unknown", async () => {
     throw new Error("unexpected");
   });
@@ -246,9 +255,10 @@ describe("formatErrorResponse", () => {
     expect(res.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
   });
 
-  it("maps ZodError to 400", async () => {
-    const res = await buildTestApp().inject({ method: "GET", url: "/boom/zod" });
+  it("maps a Fastify/Zod body validation failure to 400", async () => {
+    const res = await buildTestApp().inject({ method: "POST", url: "/boom/validation", payload: {} });
     expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: { code: "INVALID_BODY" } });
   });
 
   it("maps unknown errors to 500 without leaking details", async () => {
@@ -314,9 +324,18 @@ export { AppError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedErr
 
 - [ ] **Step 4: Implement the global exception handler**
 
+`fastify-type-provider-zod`'s `validatorCompiler` does **not** throw a raw `ZodError` on a failed body
+validation — it returns a Fastify-native validation error (`error.validation`, an array of
+`{ keyword, instancePath, schemaPath, message, params }` entries) that Fastify routes through
+`setErrorHandler` like any other error. The library exports `hasZodFastifySchemaValidationErrors` as
+the documented type guard for that exact shape (see its README, "Customizing error responses") — a
+bare `error instanceof ZodError` check would silently miss every real route validation failure and
+fall through to 500.
+
 Create `apps/server/src/infra/exception-handler.ts`:
 
 ```ts
+import { hasZodFastifySchemaValidationErrors } from "fastify-type-provider-zod";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { ZodError } from "zod";
 
@@ -328,12 +347,19 @@ export function formatErrorResponse(error: unknown, request: FastifyRequest, rep
     return;
   }
 
-  if (error instanceof ZodError) {
+  if (hasZodFastifySchemaValidationErrors(error)) {
     reply.code(400).send({
       error: {
         code: "INVALID_BODY",
-        message: error.issues.map((issue) => issue.message).join(", "),
+        message: error.validation.map((issue) => issue.message ?? "Campo inválido").join(", "),
       },
+    });
+    return;
+  }
+
+  if (error instanceof ZodError) {
+    reply.code(400).send({
+      error: { code: "INVALID_BODY", message: error.issues.map((issue) => issue.message).join(", ") },
     });
     return;
   }
@@ -361,7 +387,7 @@ git commit -m "feat: add shared error classes and global exception handler"
 
 **Files:**
 - Create: `packages/db/prisma/schema/identity.prisma`
-- Create: `packages/db/prisma/schema/audit_log.prisma`
+- Create: `packages/db/prisma/schema/audit-log.prisma`
 - Modify: `packages/db/src/index.ts` (re-export generated types)
 - Create: `apps/server/src/shared/enums/role.enum.ts`
 - Create: `apps/server/src/modules/identity/identity-status.enum.ts`
@@ -414,7 +440,7 @@ model Identity {
 }
 ```
 
-Create `packages/db/prisma/schema/audit_log.prisma`:
+Create `packages/db/prisma/schema/audit-log.prisma`:
 
 ```prisma
 model AuditLog {
@@ -493,7 +519,7 @@ Prisma-generated types resolve).
 - [ ] **Step 8: Commit**
 
 ```bash
-git add packages/db/prisma/schema/identity.prisma packages/db/prisma/schema/audit_log.prisma packages/db/src/index.ts apps/server/src/shared/enums/role.enum.ts apps/server/src/modules/identity/identity-status.enum.ts apps/server/src/infra/db/prisma.ts
+git add packages/db/prisma/schema/identity.prisma packages/db/prisma/schema/audit-log.prisma packages/db/src/index.ts apps/server/src/shared/enums/role.enum.ts apps/server/src/modules/identity/identity-status.enum.ts apps/server/src/infra/db/prisma.ts
 git commit -m "feat: add Identity and AuditLog Prisma models with enum wrappers"
 ```
 
@@ -510,7 +536,7 @@ git commit -m "feat: add Identity and AuditLog Prisma models with enum wrappers"
 **Interfaces:**
 - Produces: `normalizeCpf(raw: string): string`, `isValidCpf(raw: string): boolean` — used by Task 7
   (`identity.schema.ts`). `hashCpf(cpf: string, secret: string): string` — used by Task 9
-  (`identity.service.ts`).
+  (`identity.service.ts`) and Task 15 (seed script).
 
 - [ ] **Step 1: Write the failing CPF validation test**
 
@@ -571,8 +597,8 @@ export function isValidCpf(raw: string): boolean {
 
   const digits = cpf.split("").map(Number);
 
-  // Módulo 11 conforme o algoritmo de cálculo dos dígitos verificadores
-  // publicado pela Receita Federal: resto = (soma * 10) % 11; dígito = resto === 10 ? 0 : resto.
+  // Módulo 11 conforme o algoritmo de cálculo dos dígitos verificadores publicado pela Receita
+  // Federal: resto = (soma * 10) % 11; dígito = resto === 10 ? 0 : resto.
   const checkDigit = (base: number[]) => {
     const sum = base.reduce((acc, digit, index) => acc + digit * (base.length + 1 - index), 0);
     const rest = (sum * 10) % 11;
@@ -896,7 +922,7 @@ git commit -m "feat: add AuditLogService"
 **Interfaces:**
 - Consumes: `isValidCpf`, `normalizeCpf` (Task 4), `RoleSchema` (Task 3), `IdentityStatusSchema` (Task 3).
 - Produces: `completeOnboardingBodySchema`, `createIdentitySchema`, `identityResponseSchema`;
-  `CompleteOnboardingDto`, `CreateIdentityDto`, `IdentityDto` types — used by Tasks 8, 9, 10, 11, 13.
+  `CompleteOnboardingDto`, `CreateIdentityDto`, `IdentityDto` types — used by Tasks 8, 9, 10, 11, 13, 15.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -958,6 +984,10 @@ Expected: FAIL — `Cannot find module '../../../src/modules/identity/identity.s
 
 - [ ] **Step 3: Implement the schemas**
 
+This repo already uses Zod 4's top-level string-format validators (see `CORS_ORIGIN: z.url()` in
+`packages/env/src/server.ts`) rather than the older `.string().url()` chain — follow that same
+convention here with `z.email()`.
+
 Create `apps/server/src/modules/identity/identity.schema.ts`:
 
 ```ts
@@ -968,7 +998,7 @@ import { isValidCpf, normalizeCpf } from "./cpf";
 import { IdentityStatusSchema } from "./identity-status.enum";
 
 export const completeOnboardingBodySchema = z.object({
-  email: z.string().email().describe("E-mail único do usuário"),
+  email: z.email().describe("E-mail único do usuário"),
   username: z.string().min(3).max(32).describe("Nome de usuário único"),
   cpf: z
     .string()
@@ -981,7 +1011,7 @@ export const completeOnboardingBodySchema = z.object({
 
 export const createIdentitySchema = z.object({
   externalAuthId: z.string(),
-  email: z.string().email(),
+  email: z.email(),
   username: z.string().min(3).max(32),
   name: z.string().min(1),
   cpfHash: z.string(),
@@ -1033,10 +1063,13 @@ git commit -m "feat: add identity schema and DTOs"
 - Test: `apps/server/test/modules/identity/identity.repository.test.ts`
 
 **Interfaces:**
-- Consumes: `CreateIdentityDto`, `IdentityDto` (Task 7), `ConflictError` (Task 2).
+- Consumes: `CreateIdentityDto`, `IdentityDto` (Task 7), `ConflictError` (Task 2), `Role` (Task 3),
+  `IdentityStatus` (Task 3).
 - Produces: `IdentityRepository` class, constructor `(prisma: PrismaClient)`, methods
   `findByExternalAuthId(externalAuthId: string): Promise<IdentityDto | null>`,
-  `create(dto: CreateIdentityDto): Promise<IdentityDto>` — used by Task 9 (`identity.service.ts`).
+  `create(dto: CreateIdentityDto): Promise<IdentityDto>`,
+  `upsertAdmin(dto: CreateIdentityDto): Promise<IdentityDto>` — `create`/`findByExternalAuthId` used by
+  Task 9 (`identity.service.ts`); `upsertAdmin` used by Task 15 (seed script).
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1090,7 +1123,7 @@ describe("IdentityRepository", () => {
     });
   });
 
-  it("translates a unique constraint violation into ConflictError", async () => {
+  it("translates a unique constraint violation into ConflictError on create", async () => {
     const prismaMock = mockDeep<PrismaClient>();
     prismaMock.identity.create.mockRejectedValue({ code: "P2002", meta: { target: ["email"] } });
 
@@ -1116,6 +1149,69 @@ describe("IdentityRepository", () => {
 
     expect(result).toBeNull();
   });
+
+  it("upserts an identity with ADMIN role, creating it if missing", async () => {
+    const prismaMock = mockDeep<PrismaClient>();
+    const createdAt = new Date();
+    prismaMock.identity.upsert.mockResolvedValue({
+      id: "identity_admin",
+      externalAuthId: "ext_admin",
+      email: "admin@example.com",
+      username: "admin",
+      name: "Admin",
+      cpfHash: "hash",
+      phone: null,
+      whatsapp: null,
+      role: "ADMIN",
+      status: "ACTIVE",
+      createdAt,
+      updatedAt: createdAt,
+    } as never);
+
+    const repository = new IdentityRepository(prismaMock);
+    const result = await repository.upsertAdmin({
+      externalAuthId: "ext_admin",
+      email: "admin@example.com",
+      username: "admin",
+      name: "Admin",
+      cpfHash: "hash",
+    });
+
+    expect(result.role).toBe("ADMIN");
+    expect(prismaMock.identity.upsert).toHaveBeenCalledWith({
+      where: { externalAuthId: "ext_admin" },
+      create: {
+        externalAuthId: "ext_admin",
+        email: "admin@example.com",
+        username: "admin",
+        name: "Admin",
+        cpfHash: "hash",
+        role: "ADMIN",
+        status: "ACTIVE",
+      },
+      update: {
+        role: "ADMIN",
+        status: "ACTIVE",
+      },
+    });
+  });
+
+  it("translates a unique constraint violation into ConflictError on upsertAdmin", async () => {
+    const prismaMock = mockDeep<PrismaClient>();
+    prismaMock.identity.upsert.mockRejectedValue({ code: "P2002", meta: { target: ["username"] } });
+
+    const repository = new IdentityRepository(prismaMock);
+
+    await expect(
+      repository.upsertAdmin({
+        externalAuthId: "ext_admin_2",
+        email: "admin2@example.com",
+        username: "dupadmin",
+        name: "Dup Admin",
+        cpfHash: "hash3",
+      }),
+    ).rejects.toBeInstanceOf(ConflictError);
+  });
 });
 ```
 
@@ -1132,7 +1228,9 @@ Create `apps/server/src/modules/identity/identity.repository.ts`:
 import type { PrismaClient } from "@Lost-Pets-v2/db";
 
 import { ConflictError } from "../../infra/errors";
+import { Role } from "../../shared/enums/role.enum";
 import type { CreateIdentityDto, IdentityDto } from "./identity.dto";
+import { IdentityStatus } from "./identity-status.enum";
 
 function isUniqueConstraintViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && (error as { code: unknown }).code === "P2002";
@@ -1163,19 +1261,47 @@ export class IdentityRepository {
       throw error;
     }
   }
+
+  // Used only by the admin-provisioning script (Task 15) — outside the normal app flow, so it bypasses
+  // the default USER role and is idempotent (safe to re-run against an identity that already exists).
+  async upsertAdmin(dto: CreateIdentityDto): Promise<IdentityDto> {
+    try {
+      return await this.prisma.identity.upsert({
+        where: { externalAuthId: dto.externalAuthId },
+        create: {
+          externalAuthId: dto.externalAuthId,
+          email: dto.email,
+          username: dto.username,
+          name: dto.name,
+          cpfHash: dto.cpfHash,
+          role: Role.ADMIN,
+          status: IdentityStatus.ACTIVE,
+        },
+        update: {
+          role: Role.ADMIN,
+          status: IdentityStatus.ACTIVE,
+        },
+      });
+    } catch (error) {
+      if (isUniqueConstraintViolation(error)) {
+        throw new ConflictError("E-mail, username ou CPF já cadastrado por outra identidade");
+      }
+      throw error;
+    }
+  }
 }
 ```
 
 - [ ] **Step 4: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
-Expected: PASS — 3 new tests passing (22 total).
+Expected: PASS — 5 new tests passing (24 total).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add apps/server/src/modules/identity/identity.repository.ts apps/server/test/modules/identity/identity.repository.test.ts
-git commit -m "feat: add IdentityRepository with unique-constraint translation"
+git commit -m "feat: add IdentityRepository with unique-constraint translation and admin upsert"
 ```
 
 ---
@@ -1294,7 +1420,7 @@ export class IdentityService {
 - [ ] **Step 4: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
-Expected: PASS — 2 new tests passing (24 total).
+Expected: PASS — 2 new tests passing (26 total).
 
 - [ ] **Step 5: Commit**
 
@@ -1462,9 +1588,9 @@ Create `apps/server/src/infra/auth.ts`:
 import { getAuth } from "@clerk/fastify";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
-import { ForbiddenError, UnauthorizedError } from "./errors";
 import type { IdentityDto } from "../modules/identity/identity.dto";
 import { Role } from "../shared/enums/role.enum";
+import { ForbiddenError, UnauthorizedError } from "./errors";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -1508,7 +1634,7 @@ export function requireRole(...roles: Role[]) {
 - [ ] **Step 4: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
-Expected: PASS — 7 new tests passing (31 total).
+Expected: PASS — 7 new tests passing (33 total).
 
 - [ ] **Step 5: Commit**
 
@@ -1542,8 +1668,8 @@ Create `apps/server/test/modules/identity/complete-onboarding.usecase.test.ts`:
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 
-import { completeOnboardingUsecase } from "../../../src/modules/identity/complete-onboarding.usecase";
 import type { AuditLogService } from "../../../src/infra/audit/audit-log.service";
+import { completeOnboardingUsecase } from "../../../src/modules/identity/complete-onboarding.usecase";
 import type { IdentityService } from "../../../src/modules/identity/identity.service";
 
 describe("completeOnboardingUsecase", () => {
@@ -1618,7 +1744,7 @@ export async function completeOnboardingUsecase(
 - [ ] **Step 4: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
-Expected: PASS — 1 new test passing (32 total).
+Expected: PASS — 1 new test passing (34 total).
 
 - [ ] **Step 5: Write the failing test for get-current-identity**
 
@@ -1670,7 +1796,7 @@ export function getCurrentIdentityUsecase(identity: IdentityDto): IdentityDto {
 - [ ] **Step 8: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
-Expected: PASS — 1 new test passing (33 total).
+Expected: PASS — 1 new test passing (35 total).
 
 - [ ] **Step 9: Commit**
 
@@ -1686,7 +1812,7 @@ git commit -m "feat: add identity usecases"
 **Files:**
 - Create: `apps/server/src/infra/logging.ts`
 - Create: `apps/server/src/app.ts`
-- Modify: `apps/server/package.json` (add `fastify-type-provider-zod`, `@fastify/swagger`, `@fastify/swagger-ui`)
+- Modify: `apps/server/package.json` (add `@fastify/swagger`, `@fastify/swagger-ui`)
 - Test: `apps/server/test/app.test.ts`
 
 **Interfaces:**
@@ -1700,9 +1826,8 @@ git commit -m "feat: add identity usecases"
 Edit `apps/server/package.json`, add to `dependencies`:
 
 ```json
-"@fastify/swagger": "^9.5.1",
-"@fastify/swagger-ui": "^5.2.3",
-"fastify-type-provider-zod": "^5.0.3"
+"@fastify/swagger": "^9.8.1",
+"@fastify/swagger-ui": "^6.1.0"
 ```
 
 Run: `npm install`
@@ -1878,7 +2003,7 @@ export function buildApp(env: Env, overrides: BuildAppOverrides = {}) {
 - [ ] **Step 6: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
-Expected: PASS — 3 new tests passing (36 total).
+Expected: PASS — 3 new tests passing (38 total).
 
 - [ ] **Step 7: Commit**
 
@@ -2107,7 +2232,7 @@ with:
 - [ ] **Step 5: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
-Expected: PASS — 5 new tests passing (41 total).
+Expected: PASS — 5 new tests passing (43 total).
 
 - [ ] **Step 6: Commit**
 
@@ -2150,7 +2275,7 @@ fastify.listen({ port: 3000, host: "0.0.0.0" }, (err) => {
 - [ ] **Step 2: Verify the whole suite and type-check**
 
 Run: `npm run test -w apps/server`
-Expected: PASS — all 41 tests passing, 0 failures.
+Expected: PASS — all 43 tests passing, 0 failures.
 
 Run: `npm run check-types -w apps/server`
 Expected: no TypeScript errors.
@@ -2164,20 +2289,133 @@ git commit -m "feat: wire buildApp into the process entrypoint"
 
 ---
 
+## Task 15: Admin provisioning script
+
+**Files:**
+- Create: `apps/server/scripts/seed-admin.ts`
+- Modify: `apps/server/package.json` (add `seed:admin` script)
+
+**Interfaces:**
+- Consumes: `IdentityRepository.upsertAdmin` (Task 8), `isValidCpf`/`normalizeCpf` (Task 4), `hashCpf`
+  (Task 4), `prisma` (Task 3), `env` (Task 1).
+- Produces: nothing — this is an operator-run script, nothing in this plan depends on it.
+
+The spec requires the first admin to be "provisioned outside the normal app flow" — there is no
+in-app path to create or promote an admin in this phase (that's a future moderation/admin feature).
+This script is that out-of-band path: given the `externalAuthId` of a user who has already signed up
+through Clerk (created via the Clerk dashboard or the app's normal sign-up, external to this repo), it
+creates (or promotes, if the identity already exists) that person's local `Identity` row with role
+`ADMIN`.
+
+Per the `testing` convention, no automated test touches a real database — `upsertAdmin`'s behavior is
+already covered by Task 8's repository test. This script itself is a thin CLI wrapper (same precedent
+as Task 14's entrypoint, which also has no dedicated test) and is verified manually against the
+Docker/QA environment.
+
+- [ ] **Step 1: Add the npm script**
+
+Edit `apps/server/package.json`, add to `scripts`:
+
+```json
+"seed:admin": "tsx scripts/seed-admin.ts"
+```
+
+- [ ] **Step 2: Implement the script**
+
+Create `apps/server/scripts/seed-admin.ts`:
+
+```ts
+import "dotenv/config";
+
+import { env } from "@Lost-Pets-v2/env/server";
+
+import { hashCpf } from "../src/infra/crypto/hash-cpf";
+import { prisma } from "../src/infra/db/prisma";
+import { isValidCpf, normalizeCpf } from "../src/modules/identity/cpf";
+import { IdentityRepository } from "../src/modules/identity/identity.repository";
+
+function requireEnvVar(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`Variável de ambiente obrigatória ausente: ${name}`);
+  }
+  return value;
+}
+
+async function main(): Promise<void> {
+  // ADMIN_EXTERNAL_AUTH_ID must be the Clerk user id (e.g. "user_...") of an account that has
+  // already signed up through Clerk — this script does not create Clerk sessions, only the local
+  // Identity profile layered on top of one.
+  const externalAuthId = requireEnvVar("ADMIN_EXTERNAL_AUTH_ID");
+  const email = requireEnvVar("ADMIN_EMAIL");
+  const username = requireEnvVar("ADMIN_USERNAME");
+  const name = requireEnvVar("ADMIN_NAME");
+  const rawCpf = requireEnvVar("ADMIN_CPF");
+
+  if (!isValidCpf(rawCpf)) {
+    throw new Error("ADMIN_CPF inválido");
+  }
+
+  const cpfHash = hashCpf(normalizeCpf(rawCpf), env.CPF_HASH_SECRET);
+  const repository = new IdentityRepository(prisma);
+
+  const admin = await repository.upsertAdmin({ externalAuthId, email, username, name, cpfHash });
+
+  console.log(`Identidade ${admin.username} (${admin.id}) provisionada como ADMIN.`);
+}
+
+main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });
+```
+
+- [ ] **Step 3: Verify types compile**
+
+Run: `npm run check-types -w apps/server`
+Expected: no TypeScript errors.
+
+- [ ] **Step 4: Manually verify against the QA/Docker environment**
+
+Run: `npm run db:start` (if not already running)
+Run (with real values, against your local/QA Postgres):
+
+```bash
+ADMIN_EXTERNAL_AUTH_ID=user_xxx ADMIN_EMAIL=admin@example.com ADMIN_USERNAME=admin ADMIN_NAME="Admin" ADMIN_CPF=111.444.777-35 npm run seed:admin -w apps/server
+```
+
+Expected: console prints `Identidade admin (<uuid>) provisionada como ADMIN.`; running the same command
+again (idempotency) prints the same identity id instead of failing.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add apps/server/scripts/seed-admin.ts apps/server/package.json
+git commit -m "feat: add admin provisioning script"
+```
+
+---
+
 ## Self-Review Notes
 
-- **Spec coverage:** cadastro/onboarding com CPF hash + unicidade → Tasks 3, 4, 7, 8, 9, 13. Papéis
-  (`USER`/`MODERATOR`/`ADMIN`) → Tasks 3, 10. Auditoria append-only, cross-cutting infra, escrita
-  pelo usecase → Tasks 5, 6, 11 (and the `logging` skill revision recording why it's no longer
-  deferred). Guarda de sessão + perfil completo para "toda rota exige sessão válida" → Tasks 10, 13.
-  Camadas `route → usecase → service → repository`, DI via `app.decorate`, DTO via `z.infer`, enum
-  via Prisma + wrapper, exception handler global, response schema obrigatório, Swagger docs, testing
-  mockando cada colaborador direto — applied throughout per the loaded skills. Web onboarding UI and
-  the remaining domains (posts, search, messaging, moderation) are explicitly out of scope, as
-  scoped during brainstorming.
+- **Spec coverage:** cadastro/onboarding com CPF hash + unicidade de email/username/CPF → Tasks 3, 4,
+  7, 8, 9, 13. Papéis (`USER`/`MODERATOR`/`ADMIN`) e status de conta (`ACTIVE`/`SUSPENDED`/`BANNED`) →
+  Tasks 3, 10. Primeiro admin provisionado fora do fluxo normal do app → Tasks 8, 15. Auditoria
+  append-only, cross-cutting infra, escrita pelo usecase → Tasks 5, 6, 11 (per the `logging` skill's
+  2026-07-20 revision recording why `AuditLog` is no longer deferred). Guarda de sessão + perfil
+  completo para "toda rota exige sessão válida e `User` totalmente cadastrado" → Tasks 10, 13. Camadas
+  `route → usecase → service → repository`, DI via `app.decorate`, DTO via `z.infer`, enum via Prisma +
+  wrapper, exception handler global (corrected to handle Fastify's real validation-error shape, not a
+  bare `ZodError`), response schema obrigatório, Swagger docs, testes mockando cada colaborador direto
+  — applied throughout per the loaded skills. Web onboarding UI and the remaining domains (posts,
+  search, messaging, moderation) are explicitly out of scope, as scoped during brainstorming.
 - **Placeholder scan:** none found — every step has complete, runnable code.
 - **Type consistency:** `IdentityRepository`, `IdentityService`, `AuditLogRepository`,
   `AuditLogService`, `completeOnboardingUsecase`, `getCurrentIdentityUsecase`, `requireAuth`,
   `requireIdentity`, `requireRole`, `formatErrorResponse`, `buildApp`, `hashCpf`, `normalizeCpf`,
   `isValidCpf`, and every DTO/schema name are spelled identically everywhere they're produced and
-  consumed across tasks.
+  consumed across tasks, including the new `upsertAdmin` method threaded from Task 8 through Task 15.

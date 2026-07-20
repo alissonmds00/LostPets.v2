@@ -1,0 +1,3 @@
+{
+  "extends": "@Lost-Pets-v2/config/tsconfig.base.json"
+}

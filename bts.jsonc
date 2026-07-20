@@ -1,0 +1,31 @@
+// Better-T-Stack
+//
+// Website: https://www.better-t-stack.dev/
+// Stack Builder: https://www.better-t-stack.dev/new
+// Analytics: https://www.better-t-stack.dev/analytics
+// Showcase: https://www.better-t-stack.dev/showcase
+// Sponsor: https://github.com/sponsors/AmanVarshney01
+//
+// Add new addons with: npx create-better-t-stack add
+// This file is safe to delete
+
+{
+  "$schema": "https://r2.better-t-stack.dev/schema.json",
+  "version": "3.36.5",
+  "createdAt": "2026-07-20T01:20:22.054Z",
+  "reproducibleCommand": "npx create-better-t-stack@latest Lost-Pets-v2 --frontend next --backend fastify --runtime node --database postgres --orm prisma --api none --auth clerk --payments none --addons mcp skills turborepo --examples none --db-setup docker --web-deploy docker --server-deploy docker --git --package-manager npm --install",
+  "database": "postgres",
+  "orm": "prisma",
+  "backend": "fastify",
+  "runtime": "node",
+  "frontend": ["next"],
+  "addons": ["mcp", "skills", "turborepo"],
+  "examples": [],
+  "auth": "clerk",
+  "payments": "none",
+  "packageManager": "npm",
+  "dbSetup": "docker",
+  "api": "none",
+  "webDeploy": "docker",
+  "serverDeploy": "docker",
+}

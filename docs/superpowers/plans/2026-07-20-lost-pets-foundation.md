@@ -785,7 +785,7 @@ Expected: FAIL — `Cannot find module '../../../src/infra/audit/audit-log.repos
 Create `apps/server/src/infra/audit/audit-log.repository.ts`:
 
 ```ts
-import type { PrismaClient } from "@Lost-Pets-v2/db";
+import type { Prisma, PrismaClient } from "@Lost-Pets-v2/db";
 
 import type { AuditLogDto, RecordAuditLogDto } from "./audit-log.dto";
 
@@ -793,15 +793,19 @@ export class AuditLogRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
   async create(dto: RecordAuditLogDto): Promise<AuditLogDto> {
-    return this.prisma.auditLog.create({
+    const created = await this.prisma.auditLog.create({
       data: {
         actorId: dto.actorId,
         action: dto.action,
         entityType: dto.entityType,
         entityId: dto.entityId,
-        metadata: dto.metadata,
+        metadata: dto.metadata as Prisma.InputJsonValue | undefined,
       },
     });
+    return {
+      ...created,
+      metadata: created.metadata as Record<string, unknown> | null,
+    };
   }
 }
 ```
@@ -1362,9 +1366,12 @@ describe("IdentityService", () => {
         name: "Ana",
       }),
     );
-    const [[createArg]] = repositoryMock.create.mock.calls;
-    expect(createArg.cpfHash).not.toBe("11144477735");
-    expect(createArg.cpfHash).toMatch(/^[0-9a-f]{64}$/);
+    // Destructuring mock.calls[0][0] directly doesn't compile under this repo's
+    // noUncheckedIndexedAccess (tsc treats the indexed access as possibly undefined).
+    const createArg = repositoryMock.create.mock.calls[0]?.[0];
+    expect(createArg).toBeDefined();
+    expect(createArg?.cpfHash).not.toBe("11144477735");
+    expect(createArg?.cpfHash).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("delegates lookup by external auth id to the repository", async () => {

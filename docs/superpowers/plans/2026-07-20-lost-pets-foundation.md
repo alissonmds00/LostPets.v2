@@ -1882,7 +1882,7 @@ vi.mock("@clerk/fastify", () => ({
   getAuth: vi.fn(),
 }));
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 
 import { buildApp } from "../src/app";
@@ -2007,6 +2007,26 @@ export function buildApp(env: Env, overrides: BuildAppOverrides = {}) {
 }
 ```
 
+- [ ] **Step 5b: Fix a silent mock/decorate interaction before running the test**
+
+Running the test at this point fails the override-decoration assertion (`app.identityService` reads back as `undefined` even though `overrides.identityService` was provided) — not because `app.ts` is wrong, but because of an interaction between Fastify and `vitest-mock-extended`: Fastify's `decorate(name, value)` (`node_modules/fastify/lib/decorate.js`) special-cases any value whose `.getter`/`.setter` properties are functions, treating it as an accessor descriptor instead of storing it directly. `vitest-mock-extended`'s `mock<T>()` returns a `Proxy` that auto-vivifies a `vi.fn()` for *any* accessed property name — including `getter`/`setter` — so `app.decorate("identityService", mock<IdentityService>())` silently installs a broken accessor instead of the mock.
+
+Add to `apps/server/vitest.setup.ts` (append at the end):
+
+```ts
+// vitest-mock-extended's mock() proxy auto-vivifies a function for ANY accessed property name,
+// including "getter"/"setter". Fastify's app.decorate(name, value) special-cases any value whose
+// .getter/.setter are functions, treating it as an accessor descriptor instead of a plain value —
+// so decorating with a raw mock (e.g. app.decorate("identityService", mock<IdentityService>()))
+// silently reads back as undefined. Widen the library's default ignore-list (which already excludes
+// "then" to avoid mocks being mistaken for thenables) to also exclude "getter"/"setter".
+import { VitestMockExtended } from "vitest-mock-extended";
+
+VitestMockExtended.configure({ ignoreProps: ["then", "getter", "setter"] });
+```
+
+This is test-infra-only, applies globally (every later task that decorates a mocked service via `buildApp(env, overrides)` — Task 13 onward — depends on this), and doesn't change `app.ts`/`app.test.ts` from the code above.
+
 - [ ] **Step 6: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
@@ -2015,7 +2035,7 @@ Expected: PASS — 3 new tests passing (38 total).
 - [ ] **Step 7: Commit**
 
 ```bash
-git add apps/server/package.json apps/server/src/infra/logging.ts apps/server/src/app.ts apps/server/test/app.test.ts
+git add apps/server/package.json apps/server/src/infra/logging.ts apps/server/src/app.ts apps/server/test/app.test.ts apps/server/vitest.setup.ts
 git commit -m "feat: add app skeleton with DI wiring, logging config, and swagger docs"
 ```
 

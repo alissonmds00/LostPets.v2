@@ -12,6 +12,7 @@ import { prisma } from "./infra/db/prisma";
 import { formatErrorResponse } from "./infra/exception-handler";
 import { buildLoggerOptions, genRequestId } from "./infra/logging";
 import { IdentityRepository } from "./modules/identity/identity.repository";
+import { identityPlugin } from "./modules/identity/identity.routes";
 import { IdentityService } from "./modules/identity/identity.service";
 
 declare module "fastify" {
@@ -74,6 +75,8 @@ export function buildApp(env: Env, overrides: BuildAppOverrides = {}) {
   }
 
   app.get("/", async () => "OK");
+
+  app.register(identityPlugin);
 
   return app;
 }

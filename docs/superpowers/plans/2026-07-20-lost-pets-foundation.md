@@ -2666,6 +2666,123 @@ git commit -m "fix: derive onboarding email from the verified Clerk session, not
 
 ---
 
+## Task 17: Identify the duplicated field in onboarding conflict errors
+
+**Added after the final whole-branch review** (see that review's Important finding #1): the product
+spec ([2026-07-20-lost-pets-platform-design.md](../specs/2026-07-20-lost-pets-platform-design.md),
+"Tratamento de erros e validação") requires: *"Cadastro com email/username/CPF já existentes retorna
+erro claro identificando o campo duplicado."* `IdentityRepository.create`/`upsertAdmin` currently throw
+a generic `ConflictError("E-mail, username ou CPF já cadastrado")` regardless of which field actually
+collided — even though Prisma's `P2002` error already carries `meta.target` naming the exact column.
+
+**Files:**
+- Modify: `apps/server/src/modules/identity/identity.repository.ts`
+- Modify: `apps/server/test/modules/identity/identity.repository.test.ts`
+
+**Interfaces:**
+- No public signature changes — `create`/`upsertAdmin` still return `Promise<IdentityDto>` and still
+  throw `ConflictError` on a unique-constraint violation. Only the thrown error's `message` changes to
+  name the field.
+
+- [ ] **Step 1: Update the failing assertions**
+
+Edit `apps/server/test/modules/identity/identity.repository.test.ts`, replace the `"translates a unique
+constraint violation into ConflictError on create"` test body's assertion:
+
+```ts
+    await expect(
+      repository.create({
+        externalAuthId: "ext_2",
+        email: "dup@example.com",
+        username: "dup",
+        name: "Dup",
+        cpfHash: "hash2",
+      }),
+    ).rejects.toThrow("E-mail já cadastrado");
+```
+
+Replace the `"translates a unique constraint violation into ConflictError on upsertAdmin"` test body's
+assertion:
+
+```ts
+    await expect(
+      repository.upsertAdmin({
+        externalAuthId: "ext_admin_2",
+        email: "admin2@example.com",
+        username: "dupadmin",
+        name: "Dup Admin",
+        cpfHash: "hash3",
+      }),
+    ).rejects.toThrow("Nome de usuário já cadastrado por outra identidade");
+```
+
+- [ ] **Step 2: Run the test and verify it fails**
+
+Run: `npm run test -w apps/server`
+Expected: FAIL — both assertions fail because the thrown message is still the old generic one.
+
+- [ ] **Step 3: Implement field-specific conflict messages**
+
+Edit `apps/server/src/modules/identity/identity.repository.ts`, replace the `isUniqueConstraintViolation`
+helper and both catch blocks:
+
+```ts
+function isUniqueConstraintViolation(error: unknown): error is { code: "P2002"; meta?: { target?: string[] } } {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code: unknown }).code === "P2002";
+}
+
+const UNIQUE_FIELD_LABELS: Record<string, string> = {
+  email: "E-mail",
+  username: "Nome de usuário",
+  cpfHash: "CPF",
+};
+
+function uniqueFieldLabel(error: { meta?: { target?: string[] } }): string {
+  const field = error.meta?.target?.[0];
+  return (field && UNIQUE_FIELD_LABELS[field]) ?? "Dado";
+}
+```
+
+In `create`'s catch block:
+
+```ts
+    } catch (error) {
+      if (isUniqueConstraintViolation(error)) {
+        throw new ConflictError(`${uniqueFieldLabel(error)} já cadastrado`);
+      }
+      throw error;
+    }
+```
+
+In `upsertAdmin`'s catch block:
+
+```ts
+    } catch (error) {
+      if (isUniqueConstraintViolation(error)) {
+        throw new ConflictError(`${uniqueFieldLabel(error)} já cadastrado por outra identidade`);
+      }
+      throw error;
+    }
+```
+
+- [ ] **Step 4: Run the test and verify it passes**
+
+Run: `npm run test -w apps/server`
+Expected: PASS — all tests passing (same count as before this task; no test was added, two were
+strengthened).
+
+Run: `npm run check-types -w apps/server`
+Expected: no TypeScript errors.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add apps/server/src/modules/identity/identity.repository.ts apps/server/test/modules/identity/identity.repository.test.ts
+git commit -m "fix: identify the duplicated field in identity conflict errors"
+```
+
+---
+
 ## Self-Review Notes
 
 - **Spec coverage:** cadastro/onboarding com CPF hash + unicidade de email/username/CPF → Tasks 3, 4,

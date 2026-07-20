@@ -1,0 +1,30 @@
+enum Role {
+  USER
+  MODERATOR
+  ADMIN
+}
+
+enum IdentityStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+}
+
+model Identity {
+  id             String         @id @default(uuid())
+  externalAuthId String         @unique
+  email          String         @unique
+  username       String         @unique
+  name           String
+  cpfHash        String         @unique
+  phone          String?
+  whatsapp       String?
+  role           Role           @default(USER)
+  status         IdentityStatus @default(ACTIVE)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  auditLogs AuditLog[]
+
+  @@map("identities")
+}

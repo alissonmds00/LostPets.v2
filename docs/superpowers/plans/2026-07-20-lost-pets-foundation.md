@@ -785,7 +785,7 @@ Expected: FAIL — `Cannot find module '../../../src/infra/audit/audit-log.repos
 Create `apps/server/src/infra/audit/audit-log.repository.ts`:
 
 ```ts
-import type { PrismaClient } from "@Lost-Pets-v2/db";
+import type { Prisma, PrismaClient } from "@Lost-Pets-v2/db";
 
 import type { AuditLogDto, RecordAuditLogDto } from "./audit-log.dto";
 
@@ -793,15 +793,19 @@ export class AuditLogRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
   async create(dto: RecordAuditLogDto): Promise<AuditLogDto> {
-    return this.prisma.auditLog.create({
+    const created = await this.prisma.auditLog.create({
       data: {
         actorId: dto.actorId,
         action: dto.action,
         entityType: dto.entityType,
         entityId: dto.entityId,
-        metadata: dto.metadata,
+        metadata: dto.metadata as Prisma.InputJsonValue | undefined,
       },
     });
+    return {
+      ...created,
+      metadata: created.metadata as Record<string, unknown> | null,
+    };
   }
 }
 ```
@@ -1362,9 +1366,12 @@ describe("IdentityService", () => {
         name: "Ana",
       }),
     );
-    const [[createArg]] = repositoryMock.create.mock.calls;
-    expect(createArg.cpfHash).not.toBe("11144477735");
-    expect(createArg.cpfHash).toMatch(/^[0-9a-f]{64}$/);
+    // Destructuring mock.calls[0][0] directly doesn't compile under this repo's
+    // noUncheckedIndexedAccess (tsc treats the indexed access as possibly undefined).
+    const createArg = repositoryMock.create.mock.calls[0]?.[0];
+    expect(createArg).toBeDefined();
+    expect(createArg?.cpfHash).not.toBe("11144477735");
+    expect(createArg?.cpfHash).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("delegates lookup by external auth id to the repository", async () => {
@@ -1875,7 +1882,7 @@ vi.mock("@clerk/fastify", () => ({
   getAuth: vi.fn(),
 }));
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 
 import { buildApp } from "../src/app";
@@ -2000,6 +2007,26 @@ export function buildApp(env: Env, overrides: BuildAppOverrides = {}) {
 }
 ```
 
+- [ ] **Step 5b: Fix a silent mock/decorate interaction before running the test**
+
+Running the test at this point fails the override-decoration assertion (`app.identityService` reads back as `undefined` even though `overrides.identityService` was provided) — not because `app.ts` is wrong, but because of an interaction between Fastify and `vitest-mock-extended`: Fastify's `decorate(name, value)` (`node_modules/fastify/lib/decorate.js`) special-cases any value whose `.getter`/`.setter` properties are functions, treating it as an accessor descriptor instead of storing it directly. `vitest-mock-extended`'s `mock<T>()` returns a `Proxy` that auto-vivifies a `vi.fn()` for *any* accessed property name — including `getter`/`setter` — so `app.decorate("identityService", mock<IdentityService>())` silently installs a broken accessor instead of the mock.
+
+Add to `apps/server/vitest.setup.ts` (append at the end):
+
+```ts
+// vitest-mock-extended's mock() proxy auto-vivifies a function for ANY accessed property name,
+// including "getter"/"setter". Fastify's app.decorate(name, value) special-cases any value whose
+// .getter/.setter are functions, treating it as an accessor descriptor instead of a plain value —
+// so decorating with a raw mock (e.g. app.decorate("identityService", mock<IdentityService>()))
+// silently reads back as undefined. Widen the library's default ignore-list (which already excludes
+// "then" to avoid mocks being mistaken for thenables) to also exclude "getter"/"setter".
+import { VitestMockExtended } from "vitest-mock-extended";
+
+VitestMockExtended.configure({ ignoreProps: ["then", "getter", "setter"] });
+```
+
+This is test-infra-only, applies globally (every later task that decorates a mocked service via `buildApp(env, overrides)` — Task 13 onward — depends on this), and doesn't change `app.ts`/`app.test.ts` from the code above.
+
 - [ ] **Step 6: Run the test and verify it passes**
 
 Run: `npm run test -w apps/server`
@@ -2008,7 +2035,7 @@ Expected: PASS — 3 new tests passing (38 total).
 - [ ] **Step 7: Commit**
 
 ```bash
-git add apps/server/package.json apps/server/src/infra/logging.ts apps/server/src/app.ts apps/server/test/app.test.ts
+git add apps/server/package.json apps/server/src/infra/logging.ts apps/server/src/app.ts apps/server/test/app.test.ts apps/server/vitest.setup.ts
 git commit -m "feat: add app skeleton with DI wiring, logging config, and swagger docs"
 ```
 
@@ -2396,6 +2423,362 @@ again (idempotency) prints the same identity id instead of failing.
 ```bash
 git add apps/server/scripts/seed-admin.ts apps/server/package.json
 git commit -m "feat: add admin provisioning script"
+```
+
+---
+
+## Task 16: Derive onboarding email from the verified Clerk session
+
+**Added after the final whole-branch review** (see that review's Important finding #2): `POST
+/identity/onboarding` originally accepted `email` in the request body and trusted it as-is. That's
+bounded (the row still keys off the verified `externalAuthId`, and uniqueness is still enforced), but
+it lets a user's local profile diverge from the email tied to their real Clerk login. The user asked
+to fix this before merging: derive `email` from the authenticated Clerk account instead of the client
+body.
+
+**Files:**
+- Modify: `apps/server/src/modules/identity/identity.schema.ts` (drop `email` from
+  `completeOnboardingBodySchema`)
+- Modify: `apps/server/src/modules/identity/identity.service.ts` (widen `completeOnboarding`'s input
+  type to require `email` from the caller)
+- Modify: `apps/server/src/modules/identity/complete-onboarding.usecase.ts` (same type widening)
+- Modify: `apps/server/src/infra/auth.ts` (add `getVerifiedEmail`)
+- Modify: `apps/server/src/modules/identity/identity.routes.ts` (call `getVerifiedEmail`, pass its
+  result into the usecase)
+- Modify: `apps/server/test/modules/identity/identity.schema.test.ts`
+- Modify: `apps/server/test/modules/identity/identity.routes.test.ts`
+- Test: `apps/server/test/infra/auth.test.ts` (new case for `getVerifiedEmail`)
+
+**Interfaces:**
+- Consumes: `clerkClient` (from `@clerk/fastify`, already installed — the same package `getAuth` comes
+  from).
+- Produces: `getVerifiedEmail(externalAuthId: string): Promise<string>` (Task-13-consumed by
+  `identity.routes.ts`). Changes `completeOnboardingBodySchema`'s shape (drops `email`) and
+  `IdentityService.completeOnboarding`/`completeOnboardingUsecase`'s input type (now requires `email`
+  as a caller-supplied field alongside `externalAuthId`, not sourced from `CompleteOnboardingDto`).
+
+- [ ] **Step 1: Write the failing test for `getVerifiedEmail`**
+
+Edit `apps/server/test/infra/auth.test.ts`, add to the top-of-file mock factory (replace the existing
+`vi.mock("@clerk/fastify", ...)` block):
+
+```ts
+vi.mock("@clerk/fastify", () => ({
+  getAuth: vi.fn(),
+  clerkClient: { users: { getUser: vi.fn() } },
+}));
+```
+
+Add the import (alongside the existing `getAuth` import):
+
+```ts
+import { clerkClient, getAuth } from "@clerk/fastify";
+```
+
+Add a new `describe` block:
+
+```ts
+describe("getVerifiedEmail", () => {
+  it("returns the Clerk account's primary email", async () => {
+    vi.mocked(clerkClient.users.getUser).mockResolvedValue({
+      primaryEmailAddress: { emailAddress: "ana@example.com" },
+    } as never);
+
+    const email = await getVerifiedEmail("ext_1");
+
+    expect(email).toBe("ana@example.com");
+    expect(clerkClient.users.getUser).toHaveBeenCalledWith("ext_1");
+  });
+
+  it("throws ForbiddenError when the Clerk account has no verified email", async () => {
+    vi.mocked(clerkClient.users.getUser).mockResolvedValue({
+      primaryEmailAddress: null,
+    } as never);
+
+    await expect(getVerifiedEmail("ext_2")).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+```
+
+Add `getVerifiedEmail` to the existing import from `../../src/infra/auth`.
+
+- [ ] **Step 2: Run the test and verify it fails**
+
+Run: `npm run test -w apps/server`
+Expected: FAIL — `getVerifiedEmail` is not exported by `../../src/infra/auth`.
+
+- [ ] **Step 3: Implement `getVerifiedEmail`**
+
+Edit `apps/server/src/infra/auth.ts`, change the import line:
+
+```ts
+import { clerkClient, getAuth } from "@clerk/fastify";
+```
+
+Add, after `requireAuth`:
+
+```ts
+export async function getVerifiedEmail(externalAuthId: string): Promise<string> {
+  const clerkUser = await clerkClient.users.getUser(externalAuthId);
+  const email = clerkUser.primaryEmailAddress?.emailAddress;
+  if (!email) {
+    throw new ForbiddenError("Conta não possui e-mail verificado");
+  }
+  return email;
+}
+```
+
+- [ ] **Step 4: Run the test and verify it passes**
+
+Run: `npm run test -w apps/server`
+Expected: PASS — 2 new tests passing (45 total).
+
+- [ ] **Step 5: Drop `email` from the onboarding body schema**
+
+Edit `apps/server/src/modules/identity/identity.schema.ts`, remove the `email` line from
+`completeOnboardingBodySchema` (leave `createIdentitySchema` and `identityResponseSchema`
+untouched — both still need `email`, just no longer sourced from the client body):
+
+```ts
+export const completeOnboardingBodySchema = z.object({
+  username: z.string().min(3).max(32).describe("Nome de usuário único"),
+  cpf: z
+    .string()
+    .min(11)
+    .refine((value) => isValidCpf(value), { message: "CPF inválido" })
+    .transform((value) => normalizeCpf(value))
+    .describe("CPF do usuário (com ou sem formatação)"),
+  name: z.string().min(1).describe("Nome completo"),
+});
+```
+
+- [ ] **Step 6: Update the schema test**
+
+Edit `apps/server/test/modules/identity/identity.schema.test.ts`, remove `email` from both payload
+objects passed to `completeOnboardingBodySchema.parse(...)` in the `describe("completeOnboardingBodySchema", ...)`
+block (the `identityResponseSchema` tests are unaffected — that schema still has `email`, unrelated to
+this change).
+
+- [ ] **Step 7: Widen the service and usecase input types**
+
+Edit `apps/server/src/modules/identity/identity.service.ts`, change the method signature:
+
+```ts
+async completeOnboarding(
+  input: CompleteOnboardingDto & { externalAuthId: string; email: string },
+): Promise<IdentityDto> {
+```
+
+(body unchanged — it already reads `input.email`).
+
+Edit `apps/server/src/modules/identity/complete-onboarding.usecase.ts`, change the function signature:
+
+```ts
+export async function completeOnboardingUsecase(
+  input: CompleteOnboardingDto & { externalAuthId: string; email: string },
+  deps: CompleteOnboardingUsecaseDeps,
+): Promise<IdentityDto> {
+```
+
+(body unchanged).
+
+- [ ] **Step 8: Run check-types**
+
+Run: `npm run check-types -w apps/server`
+Expected: no new errors from `identity.service.ts`/`complete-onboarding.usecase.ts` themselves — but
+`identity.routes.ts` will now fail to compile (it still spreads `request.body` expecting `email` to
+flow through, which no longer exists on the narrowed `CompleteOnboardingDto`). That's expected — fixed
+in the next step.
+
+- [ ] **Step 9: Wire `getVerifiedEmail` into the onboarding route**
+
+Edit `apps/server/src/modules/identity/identity.routes.ts`, change the import:
+
+```ts
+import { getVerifiedEmail, requireAuth, requireIdentity } from "../../infra/auth";
+```
+
+Replace the onboarding route's `schema.description` and handler:
+
+```ts
+        description:
+          "Cria o perfil local (CPF hasheado, username) vinculado à sessão já autenticada. O e-mail do perfil é obtido da conta Clerk autenticada, não do corpo da requisição.",
+```
+
+```ts
+    async (request, reply) => {
+      const email = await getVerifiedEmail(request.externalAuthId as string);
+      const identity = await completeOnboardingUsecase(
+        { ...request.body, externalAuthId: request.externalAuthId as string, email },
+        { identityService: app.identityService, auditLogService: app.auditLogService },
+      );
+      reply.code(201).send(identity);
+    },
+```
+
+- [ ] **Step 10: Update the route test**
+
+Edit `apps/server/test/modules/identity/identity.routes.test.ts`:
+
+Replace the top-of-file mock:
+
+```ts
+vi.mock("@clerk/fastify", () => ({
+  clerkPlugin: async () => {},
+  getAuth: vi.fn(),
+  clerkClient: { users: { getUser: vi.fn() } },
+}));
+```
+
+Update the import:
+
+```ts
+import { clerkClient, getAuth } from "@clerk/fastify";
+```
+
+In the `"completes onboarding, returns 201, and strips cpfHash from the response"` test, add before
+the `app.inject(...)` call:
+
+```ts
+    vi.mocked(clerkClient.users.getUser).mockResolvedValue({
+      primaryEmailAddress: { emailAddress: "ana@example.com" },
+    } as never);
+```
+
+and remove `email: "ana@example.com"` from the request `payload` object (the body schema no longer
+accepts it as a meaningful field — the assertion on `body.username` and the audit-log call already
+covers what this test needs).
+
+- [ ] **Step 11: Run the full suite and verify it passes**
+
+Run: `npm run test -w apps/server`
+Expected: PASS — all 45 tests passing, 0 failures.
+
+Run: `npm run check-types -w apps/server`
+Expected: no TypeScript errors.
+
+- [ ] **Step 12: Commit**
+
+```bash
+git add apps/server/src/modules/identity/identity.schema.ts apps/server/src/modules/identity/identity.service.ts apps/server/src/modules/identity/complete-onboarding.usecase.ts apps/server/src/infra/auth.ts apps/server/src/modules/identity/identity.routes.ts apps/server/test/modules/identity/identity.schema.test.ts apps/server/test/modules/identity/identity.routes.test.ts apps/server/test/infra/auth.test.ts
+git commit -m "fix: derive onboarding email from the verified Clerk session, not the request body"
+```
+
+---
+
+## Task 17: Identify the duplicated field in onboarding conflict errors
+
+**Added after the final whole-branch review** (see that review's Important finding #1): the product
+spec ([2026-07-20-lost-pets-platform-design.md](../specs/2026-07-20-lost-pets-platform-design.md),
+"Tratamento de erros e validação") requires: *"Cadastro com email/username/CPF já existentes retorna
+erro claro identificando o campo duplicado."* `IdentityRepository.create`/`upsertAdmin` currently throw
+a generic `ConflictError("E-mail, username ou CPF já cadastrado")` regardless of which field actually
+collided — even though Prisma's `P2002` error already carries `meta.target` naming the exact column.
+
+**Files:**
+- Modify: `apps/server/src/modules/identity/identity.repository.ts`
+- Modify: `apps/server/test/modules/identity/identity.repository.test.ts`
+
+**Interfaces:**
+- No public signature changes — `create`/`upsertAdmin` still return `Promise<IdentityDto>` and still
+  throw `ConflictError` on a unique-constraint violation. Only the thrown error's `message` changes to
+  name the field.
+
+- [ ] **Step 1: Update the failing assertions**
+
+Edit `apps/server/test/modules/identity/identity.repository.test.ts`, replace the `"translates a unique
+constraint violation into ConflictError on create"` test body's assertion:
+
+```ts
+    await expect(
+      repository.create({
+        externalAuthId: "ext_2",
+        email: "dup@example.com",
+        username: "dup",
+        name: "Dup",
+        cpfHash: "hash2",
+      }),
+    ).rejects.toThrow("E-mail já cadastrado");
+```
+
+Replace the `"translates a unique constraint violation into ConflictError on upsertAdmin"` test body's
+assertion:
+
+```ts
+    await expect(
+      repository.upsertAdmin({
+        externalAuthId: "ext_admin_2",
+        email: "admin2@example.com",
+        username: "dupadmin",
+        name: "Dup Admin",
+        cpfHash: "hash3",
+      }),
+    ).rejects.toThrow("Nome de usuário já cadastrado por outra identidade");
+```
+
+- [ ] **Step 2: Run the test and verify it fails**
+
+Run: `npm run test -w apps/server`
+Expected: FAIL — both assertions fail because the thrown message is still the old generic one.
+
+- [ ] **Step 3: Implement field-specific conflict messages**
+
+Edit `apps/server/src/modules/identity/identity.repository.ts`, replace the `isUniqueConstraintViolation`
+helper and both catch blocks:
+
+```ts
+function isUniqueConstraintViolation(error: unknown): error is { code: "P2002"; meta?: { target?: string[] } } {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code: unknown }).code === "P2002";
+}
+
+const UNIQUE_FIELD_LABELS: Record<string, string> = {
+  email: "E-mail",
+  username: "Nome de usuário",
+  cpfHash: "CPF",
+};
+
+function uniqueFieldLabel(error: { meta?: { target?: string[] } }): string {
+  const field = error.meta?.target?.[0];
+  return (field && UNIQUE_FIELD_LABELS[field]) ?? "Dado";
+}
+```
+
+In `create`'s catch block:
+
+```ts
+    } catch (error) {
+      if (isUniqueConstraintViolation(error)) {
+        throw new ConflictError(`${uniqueFieldLabel(error)} já cadastrado`);
+      }
+      throw error;
+    }
+```
+
+In `upsertAdmin`'s catch block:
+
+```ts
+    } catch (error) {
+      if (isUniqueConstraintViolation(error)) {
+        throw new ConflictError(`${uniqueFieldLabel(error)} já cadastrado por outra identidade`);
+      }
+      throw error;
+    }
+```
+
+- [ ] **Step 4: Run the test and verify it passes**
+
+Run: `npm run test -w apps/server`
+Expected: PASS — all tests passing (same count as before this task; no test was added, two were
+strengthened).
+
+Run: `npm run check-types -w apps/server`
+Expected: no TypeScript errors.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add apps/server/src/modules/identity/identity.repository.ts apps/server/test/modules/identity/identity.repository.test.ts
+git commit -m "fix: identify the duplicated field in identity conflict errors"
 ```
 
 ---

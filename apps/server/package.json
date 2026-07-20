@@ -7,15 +7,21 @@
     "check-types": "tsc -b",
     "compile": "bun build --compile --minify --sourcemap --bytecode ./src/index.ts --outfile server",
     "dev": "tsx watch src/index.ts",
-    "start": "node dist/index.mjs"
+    "seed:admin": "tsx scripts/seed-admin.ts",
+    "start": "node dist/index.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@Lost-Pets-v2/db": "*",
     "@Lost-Pets-v2/env": "*",
     "@clerk/fastify": "^3.1.45",
     "@fastify/cors": "^11.2.0",
+    "@fastify/swagger": "^9.8.1",
+    "@fastify/swagger-ui": "^6.1.0",
     "dotenv": "^17.4.2",
     "fastify": "^5.9.0",
+    "fastify-type-provider-zod": "^7.0.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -23,6 +29,8 @@
     "@types/node": "^22.13.14",
     "tsdown": "^0.22.3",
     "tsx": "^4.22.5",
-    "typescript": "^6"
+    "typescript": "^6",
+    "vitest": "^3.2.4",
+    "vitest-mock-extended": "^3.1.0"
   }
 }

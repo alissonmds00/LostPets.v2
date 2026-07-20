@@ -36,9 +36,10 @@ describe("IdentityService", () => {
         name: "Ana",
       }),
     );
-    const [[createArg]] = repositoryMock.create.mock.calls;
-    expect(createArg.cpfHash).not.toBe("11144477735");
-    expect(createArg.cpfHash).toMatch(/^[0-9a-f]{64}$/);
+    const createArg = repositoryMock.create.mock.calls[0]?.[0];
+    expect(createArg).toBeDefined();
+    expect(createArg?.cpfHash).not.toBe("11144477735");
+    expect(createArg?.cpfHash).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("delegates lookup by external auth id to the repository", async () => {

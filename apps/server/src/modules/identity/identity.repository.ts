@@ -5,8 +5,19 @@ import { Role } from "../../shared/enums/role.enum";
 import type { CreateIdentityDto, IdentityDto } from "./identity.dto";
 import { IdentityStatus } from "./identity-status.enum";
 
-function isUniqueConstraintViolation(error: unknown): boolean {
+function isUniqueConstraintViolation(error: unknown): error is { code: "P2002"; meta?: { target?: string[] } } {
   return typeof error === "object" && error !== null && "code" in error && (error as { code: unknown }).code === "P2002";
+}
+
+const UNIQUE_FIELD_LABELS: Record<string, string> = {
+  email: "E-mail",
+  username: "Nome de usuário",
+  cpfHash: "CPF",
+};
+
+function uniqueFieldLabel(error: { meta?: { target?: string[] } }): string {
+  const field = error.meta?.target?.[0];
+  return (field && UNIQUE_FIELD_LABELS[field]) ?? "Dado";
 }
 
 export class IdentityRepository {
@@ -29,7 +40,7 @@ export class IdentityRepository {
       });
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
-        throw new ConflictError("E-mail, username ou CPF já cadastrado");
+        throw new ConflictError(`${uniqueFieldLabel(error)} já cadastrado`);
       }
       throw error;
     }
@@ -57,7 +68,7 @@ export class IdentityRepository {
       });
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
-        throw new ConflictError("E-mail, username ou CPF já cadastrado por outra identidade");
+        throw new ConflictError(`${uniqueFieldLabel(error)} já cadastrado por outra identidade`);
       }
       throw error;
     }

@@ -2,7 +2,6 @@ import type { PrismaClient } from "@Lost-Pets-v2/db";
 import { describe, expect, it } from "vitest";
 import { mockDeep } from "vitest-mock-extended";
 
-import { ConflictError } from "../../../src/infra/errors";
 import { IdentityRepository } from "../../../src/modules/identity/identity.repository";
 
 describe("IdentityRepository", () => {
@@ -59,7 +58,7 @@ describe("IdentityRepository", () => {
         name: "Dup",
         cpfHash: "hash2",
       }),
-    ).rejects.toBeInstanceOf(ConflictError);
+    ).rejects.toThrow("E-mail já cadastrado");
   });
 
   it("returns null when no identity matches the external auth id", async () => {
@@ -132,6 +131,6 @@ describe("IdentityRepository", () => {
         name: "Dup Admin",
         cpfHash: "hash3",
       }),
-    ).rejects.toBeInstanceOf(ConflictError);
+    ).rejects.toThrow("Nome de usuário já cadastrado por outra identidade");
   });
 });

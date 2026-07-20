@@ -5,7 +5,6 @@ import { completeOnboardingBodySchema, identityResponseSchema } from "../../../s
 describe("completeOnboardingBodySchema", () => {
   it("accepts a valid payload and normalizes the CPF", () => {
     const result = completeOnboardingBodySchema.parse({
-      email: "ana@example.com",
       username: "ana",
       cpf: "111.444.777-35",
       name: "Ana",
@@ -17,7 +16,6 @@ describe("completeOnboardingBodySchema", () => {
   it("rejects an invalid CPF", () => {
     expect(() =>
       completeOnboardingBodySchema.parse({
-        email: "ana@example.com",
         username: "ana",
         cpf: "123.456.789-00",
         name: "Ana",

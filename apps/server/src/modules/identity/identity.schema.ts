@@ -5,7 +5,6 @@ import { isValidCpf, normalizeCpf } from "./cpf";
 import { IdentityStatusSchema } from "./identity-status.enum";
 
 export const completeOnboardingBodySchema = z.object({
-  email: z.email().describe("E-mail único do usuário"),
   username: z.string().min(3).max(32).describe("Nome de usuário único"),
   cpf: z
     .string()

@@ -8,7 +8,7 @@ export interface CompleteOnboardingUsecaseDeps {
 }
 
 export async function completeOnboardingUsecase(
-  input: CompleteOnboardingDto & { externalAuthId: string },
+  input: CompleteOnboardingDto & { externalAuthId: string; email: string },
   deps: CompleteOnboardingUsecaseDeps,
 ): Promise<IdentityDto> {
   const identity = await deps.identityService.completeOnboarding(input);

@@ -1,13 +1,14 @@
 vi.mock("@clerk/fastify", () => ({
   getAuth: vi.fn(),
+  clerkClient: { users: { getUser: vi.fn() } },
 }));
 
-import { getAuth } from "@clerk/fastify";
+import { clerkClient, getAuth } from "@clerk/fastify";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 
-import { requireAuth, requireIdentity, requireRole } from "../../src/infra/auth";
+import { getVerifiedEmail, requireAuth, requireIdentity, requireRole } from "../../src/infra/auth";
 import { ForbiddenError, UnauthorizedError } from "../../src/infra/errors";
 import type { IdentityService } from "../../src/modules/identity/identity.service";
 import { Role } from "../../src/shared/enums/role.enum";
@@ -80,6 +81,27 @@ describe("requireIdentity", () => {
     const request = buildRequest(identityServiceMock);
 
     await expect(requireIdentity(request, {} as FastifyReply)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe("getVerifiedEmail", () => {
+  it("returns the Clerk account's primary email", async () => {
+    vi.mocked(clerkClient.users.getUser).mockResolvedValue({
+      primaryEmailAddress: { emailAddress: "ana@example.com" },
+    } as never);
+
+    const email = await getVerifiedEmail("ext_1");
+
+    expect(email).toBe("ana@example.com");
+    expect(clerkClient.users.getUser).toHaveBeenCalledWith("ext_1");
+  });
+
+  it("throws ForbiddenError when the Clerk account has no verified email", async () => {
+    vi.mocked(clerkClient.users.getUser).mockResolvedValue({
+      primaryEmailAddress: null,
+    } as never);
+
+    await expect(getVerifiedEmail("ext_2")).rejects.toBeInstanceOf(ForbiddenError);
   });
 });
 

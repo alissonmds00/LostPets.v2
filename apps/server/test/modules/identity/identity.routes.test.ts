@@ -1,9 +1,10 @@
 vi.mock("@clerk/fastify", () => ({
   clerkPlugin: async () => {},
   getAuth: vi.fn(),
+  clerkClient: { users: { getUser: vi.fn() } },
 }));
 
-import { getAuth } from "@clerk/fastify";
+import { clerkClient, getAuth } from "@clerk/fastify";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 
@@ -28,13 +29,16 @@ describe("identity routes", () => {
       createdAt: new Date(),
     } as never);
     const auditLogServiceMock = mock<AuditLogService>();
+    vi.mocked(clerkClient.users.getUser).mockResolvedValue({
+      primaryEmailAddress: { emailAddress: "ana@example.com" },
+    } as never);
 
     const app = buildApp(testEnv, { identityService: identityServiceMock, auditLogService: auditLogServiceMock });
 
     const res = await app.inject({
       method: "POST",
       url: "/identity/onboarding",
-      payload: { email: "ana@example.com", username: "ana", cpf: "111.444.777-35", name: "Ana" },
+      payload: { username: "ana", cpf: "111.444.777-35", name: "Ana" },
     });
 
     expect(res.statusCode).toBe(201);

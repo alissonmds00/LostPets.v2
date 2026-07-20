@@ -1,4 +1,4 @@
-import { getAuth } from "@clerk/fastify";
+import { clerkClient, getAuth } from "@clerk/fastify";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
 import type { IdentityDto } from "../modules/identity/identity.dto";
@@ -18,6 +18,15 @@ export async function requireAuth(request: FastifyRequest, _reply: FastifyReply)
     throw new UnauthorizedError();
   }
   request.externalAuthId = userId;
+}
+
+export async function getVerifiedEmail(externalAuthId: string): Promise<string> {
+  const clerkUser = await clerkClient.users.getUser(externalAuthId);
+  const email = clerkUser.primaryEmailAddress?.emailAddress;
+  if (!email) {
+    throw new ForbiddenError("Conta não possui e-mail verificado");
+  }
+  return email;
 }
 
 export async function requireIdentity(request: FastifyRequest, reply: FastifyReply): Promise<void> {

@@ -8,7 +8,9 @@ export class IdentityService {
     private readonly cpfHashSecret: string,
   ) {}
 
-  async completeOnboarding(input: CompleteOnboardingDto & { externalAuthId: string }): Promise<IdentityDto> {
+  async completeOnboarding(
+    input: CompleteOnboardingDto & { externalAuthId: string; email: string },
+  ): Promise<IdentityDto> {
     const cpfHash = hashCpf(input.cpf, this.cpfHashSecret);
     return this.repository.create({
       externalAuthId: input.externalAuthId,
